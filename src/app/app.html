@@ -1,0 +1,174 @@
+<div class="min-h-screen flex flex-col bg-[#F8FAFC] text-[#0F172A]">
+  <!-- 3-Zone Top Bar Contract -->
+  <header class="sticky top-0 z-30 h-14 bg-white border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-8">
+    <!-- Zone 1: Single text element brand wordmark -->
+    <div class="flex items-center gap-3 shrink-0">
+      <button
+        type="button"
+        (click)="mobileMenuOpen.set(!mobileMenuOpen())"
+        aria-label="Toggle workspace navigation"
+        class="lg:hidden inline-flex items-center justify-center w-9 h-9 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50"
+      >
+        <mat-icon class="!text-lg !w-5 !h-5">menu</mat-icon>
+      </button>
+      <a
+        routerLink="/portfolio"
+        class="font-display text-lg font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0"
+      >
+        Meridian IATI
+      </a>
+    </div>
+
+    <!-- Zone 2: 6 concise single-line text navigation links -->
+    <nav class="hidden md:flex items-center gap-5 text-sm font-medium text-slate-600" aria-label="Primary navigation">
+      @for (item of topNavItems; track item.path) {
+        <a
+          [routerLink]="item.path"
+          routerLinkActive="text-teal-800 border-b-2 border-teal-700"
+          class="py-4 border-b-2 border-transparent hover:text-slate-900 transition-colors whitespace-nowrap shrink-0"
+        >
+          {{ item.label }}
+        </a>
+      }
+    </nav>
+
+    <!-- Zone 3: 1 primary action -->
+    <div class="flex items-center shrink-0">
+      <button
+        type="button"
+        (click)="state.exportIatiXml()"
+        class="inline-flex items-center gap-1.5 rounded-lg bg-teal-700 px-4 py-2 text-xs font-medium text-white hover:bg-teal-800 transition-colors whitespace-nowrap shrink-0"
+      >
+        <mat-icon class="!text-base !w-4 !h-4">download</mat-icon>
+        Export IATI XML
+      </button>
+    </div>
+  </header>
+
+  <div class="flex-1 flex min-w-0">
+    <!-- Left Sidebar (256px desktop, toggleable drawer on mobile) -->
+    <aside
+      class="w-64 shrink-0 border-r border-slate-200 bg-white flex-col justify-between p-4"
+      [class]="mobileMenuOpen() ? 'fixed inset-y-14 left-0 z-40 flex shadow-lg lg:static lg:shadow-none' : 'hidden lg:flex'"
+    >
+      <div class="space-y-5">
+        @for (grp of sidebarGroups; track grp.heading) {
+          <div>
+            <div class="px-3 text-[11px] font-semibold text-slate-500 mb-1.5">{{ grp.heading }}</div>
+            <nav class="space-y-1" [attr.aria-label]="grp.heading">
+              @for (item of grp.items; track item.path) {
+                <a
+                  [routerLink]="item.path"
+                  routerLinkActive="bg-teal-50/70 text-teal-900 border-teal-200"
+                  (click)="mobileMenuOpen.set(false)"
+                  class="flex items-start gap-3 rounded-lg border border-transparent px-3 py-2 text-slate-700 hover:bg-slate-50 transition-colors"
+                >
+                  <mat-icon class="!text-lg !w-5 !h-5 text-slate-500 mt-0.5 shrink-0">{{ item.icon }}</mat-icon>
+                  <div class="min-w-0">
+                    <div class="text-xs font-semibold truncate">{{ item.label }}</div>
+                    <div class="text-[11px] text-slate-500 truncate">{{ item.desc }}</div>
+                  </div>
+                </a>
+              }
+            </nav>
+          </div>
+        }
+
+        <!-- Active Stakeholder Scope Card -->
+        @if (state.activeUser(); as u) {
+          <div class="rounded-lg border border-slate-200 bg-slate-50 p-3.5 text-xs space-y-1.5">
+            <div class="font-semibold text-slate-900">{{ u.full_name }}</div>
+            <div class="text-slate-600">{{ u.org_name }}</div>
+            <div class="pt-1 border-t border-slate-200 text-[11px] text-slate-500 leading-relaxed">
+              {{ u.scope_summary }}
+            </div>
+          </div>
+        }
+      </div>
+
+      <div class="pt-4 border-t border-slate-200 text-[11px] text-slate-500 px-2">
+        IATI Activity Standard v2.03 · Modular Monolith
+      </div>
+    </aside>
+
+    <!-- Main Viewport -->
+    <div class="flex-1 min-w-0 flex flex-col">
+      <!-- Workspace Toolbar (Stakeholder Role Lens, Region, Currency) -->
+      <div class="bg-white border-b border-slate-200 px-4 lg:px-8 py-3 flex flex-wrap items-center justify-between gap-4 no-print">
+        <div class="flex flex-wrap items-center gap-3">
+          <div class="flex items-center gap-2">
+            <label for="roleSelect" class="text-xs font-medium text-slate-600 whitespace-nowrap">
+              Stakeholder Role:
+            </label>
+            <select
+              id="roleSelect"
+              [value]="state.activeRole()"
+              (change)="onRoleChange($event)"
+              class="h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-900 focus:border-teal-700 focus:outline-none"
+            >
+              @for (u of state.users(); track u.id) {
+                <option [value]="u.role">{{ u.title }} ({{ u.role }})</option>
+              }
+            </select>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <label for="regionSelect" class="text-xs font-medium text-slate-600 whitespace-nowrap">
+              Region:
+            </label>
+            <select
+              id="regionSelect"
+              [value]="state.activeRegion()"
+              (change)="onRegionChange($event)"
+              class="h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-medium text-slate-900 focus:border-teal-700 focus:outline-none"
+            >
+              <option value="ALL">All Regions</option>
+              <option value="EAST_AFRICA">East Africa</option>
+              <option value="SOUTH_ASIA">South Asia</option>
+              <option value="LATIN_AMERICA">Latin America</option>
+              <option value="MENA">MENA</option>
+            </select>
+          </div>
+
+          <div class="flex items-center gap-2">
+            <label for="currencySelect" class="text-xs font-medium text-slate-600 whitespace-nowrap">
+              Currency:
+            </label>
+            <select
+              id="currencySelect"
+              [value]="state.activeCurrency()"
+              (change)="onCurrencyChange($event)"
+              class="h-8 rounded-lg border border-slate-300 bg-white px-2.5 text-xs font-mono font-medium text-slate-900 focus:border-teal-700 focus:outline-none"
+            >
+              <option value="USD">USD</option>
+              <option value="EUR">EUR</option>
+              <option value="GBP">GBP</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="text-xs text-slate-500 font-mono whitespace-nowrap">
+          {{ state.regionLabel() }} · {{ state.activeCurrency() }} · Role: {{ state.activeRole() }}
+        </div>
+      </div>
+
+      <main class="flex-1 p-4 lg:p-8 max-w-[1360px] w-full mx-auto">
+        <router-outlet />
+      </main>
+    </div>
+  </div>
+
+  <!-- Non-blocking Toast Notification -->
+  @if (state.toast(); as t) {
+    <div
+      role="status"
+      aria-live="polite"
+      class="fixed bottom-5 right-5 z-50 rounded-lg border px-4 py-3 text-xs font-medium shadow-md transition-opacity no-print"
+      [class]="t.tone === 'error'
+        ? 'border-red-300 bg-red-50 text-red-900'
+        : 'border-teal-300 bg-white text-slate-900'"
+    >
+      {{ t.text }}
+    </div>
+  }
+</div>

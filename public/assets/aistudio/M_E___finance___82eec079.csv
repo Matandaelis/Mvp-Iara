@@ -1,0 +1,1196 @@
+﻿-- ============================================================================
+-- M&E + finance + evaluation + governance + auth platform — consolidated schema
+"-- PostgreSQL 15+  (NULLS NOT DISTINCT, generated columns, btree_gist)"
+-- Codelist DATA loaded separately by seed_codelists.py before classified rows.
+-- ============================================================================
+BEGIN;
+CREATE EXTENSION IF NOT EXISTS btree_gist;
+
+-- ============================ ENUMS & DOMAINS ============================
+"CREATE TYPE org_role        AS ENUM ('reporting','donor','implementing','government','other');"
+"CREATE TYPE datapoint_kind  AS ENUM ('baseline','target','actual');"
+"CREATE TYPE dqa_status      AS ENUM ('draft','submitted','verified','approved','rejected');"
+"CREATE TYPE freq_code       AS ENUM ('A','S','Q','M','W','D','B','N');"
+"CREATE TYPE project_type    AS ENUM ('service_delivery','infrastructure','capacity_building',"
+"  'policy_advocacy','research','humanitarian_response','grant_making','behaviour_change','other');"
+"CREATE TYPE evaluation_type AS ENUM ('baseline','midline','endline','midterm_review',"
+"  'final_evaluation','ex_post','impact','process','thematic','real_time','meta_evaluation','synthesis');"
+"CREATE TYPE evaluation_status AS ENUM ('planned','commissioned','inception','fieldwork',"
+"  'draft_report','final_report','management_response','published','cancelled');"
+"CREATE TYPE dac_criterion   AS ENUM ('relevance','coherence','effectiveness','efficiency','impact','sustainability');"
+"CREATE TYPE study_design    AS ENUM ('rct','quasi_experimental','observational','qualitative',"
+"  'mixed_methods','case_study','contribution_analysis','outcome_harvesting',"
+"  'most_significant_change','process_tracing','systematic_review');"
+"CREATE TYPE evidence_certainty AS ENUM ('high','moderate','low','very_low');"
+"CREATE TYPE finding_kind    AS ENUM ('finding','conclusion','lesson');"
+"CREATE TYPE response_status AS ENUM ('accepted','partially_accepted','rejected');"
+"CREATE TYPE action_status   AS ENUM ('not_started','in_progress','completed','overdue','cancelled');"
+"CREATE TYPE access_level    AS ENUM ('public','internal','restricted','confidential');"
+"CREATE TYPE team_role       AS ENUM ('team_leader','evaluator','methodologist','qa_reviewer','translator','enumerator');"
+"CREATE TYPE beneficiary_type AS ENUM ('individual','household','group','organisation');"
+"CREATE TYPE consent_status  AS ENUM ('not_sought','granted','withdrawn','refused');"
+"CREATE TYPE feedback_channel AS ENUM ('hotline','helpdesk','community_meeting','written','digital','staff','other');"
+"CREATE TYPE complaint_category AS ENUM ('feedback','complaint','sensitive','safeguarding');"
+"CREATE TYPE complaint_status AS ENUM ('received','acknowledged','under_review','referred','resolved','closed','withdrawn');"
+"CREATE TYPE complaint_severity AS ENUM ('low','medium','high','critical');"
+"CREATE TYPE incident_status AS ENUM ('reported','under_investigation','referred','closed','unsubstantiated');"
+"CREATE TYPE risk_status     AS ENUM ('open','mitigating','closed','accepted');"
+"CREATE TYPE aggregation_method AS ENUM ('sum','mean','weighted_mean','median','max','min','last','ratio','narrative');"
+"CREATE TYPE collection_mode AS ENUM ('survey','kii','fgd','routine','census','register');"
+"CREATE TYPE governance_basis AS ENUM ('consent','contract','legal_obligation','vital_interest','public_task','legitimate_interest');"
+"CREATE TYPE breach_status   AS ENUM ('suspected','confirmed','contained','reported','closed');"
+"CREATE TYPE user_role       AS ENUM ('admin','project_manager','evaluator','data_entry','finance','donor','viewer');"
+CREATE DOMAIN iso_country AS char(2) CHECK (VALUE ~ '^[A-Z]{2}$');
+CREATE DOMAIN mime_type   AS text    CHECK (VALUE ~ '^[\w.+-]+/[\w.+-]+$');
+
+-- ============================ REFERENCE ============================
+CREATE TABLE codelist (
+"  list text NOT NULL, code text NOT NULL, name text NOT NULL, category text,"
+"  PRIMARY KEY (list, code)"
+);
+CREATE TABLE organisation (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  iati_org_id text UNIQUE CHECK (iati_org_id ~ '^[A-Z0-9-]+$'),"
+"  name text NOT NULL CHECK (length(name) BETWEEN 1 AND 500),"
+"  role org_role NOT NULL DEFAULT 'other',"
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE TABLE dim_category (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  name text NOT NULL UNIQUE CHECK (name ~ '^[a-z0-9_]+$'),"
+"  sdmx_concept text, label text NOT NULL"
+);
+CREATE TABLE dim_option (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  category_id bigint NOT NULL REFERENCES dim_category ON DELETE CASCADE,"
+"  code text NOT NULL CHECK (code ~ '^[a-z0-9_]+$'),"
+"  label text NOT NULL, sort_order int NOT NULL DEFAULT 0,"
+"  UNIQUE (category_id, code), UNIQUE (id, category_id)"
+);
+CREATE TABLE location (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  ref text NOT NULL UNIQUE, name text NOT NULL,"
+"  country iso_country, admin1 text, admin2 text,"
+"  lat double precision CHECK (lat BETWEEN -90 AND 90),"
+  lon double precision CHECK (lon BETWEEN -180 AND 180)
+);
+CREATE INDEX location_country_idx ON location (country);
+CREATE TABLE fx_rate (
+"  from_currency char(3) NOT NULL, to_currency char(3) NOT NULL,"
+"  rate_date date NOT NULL, rate numeric(20,10) NOT NULL CHECK (rate > 0),"
+"  PRIMARY KEY (from_currency, to_currency, rate_date)"
+);
+CREATE TABLE source_system (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  code text NOT NULL UNIQUE, name text NOT NULL, system_type text, endpoint_url text"
+);
+CREATE TABLE document (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  url text NOT NULL UNIQUE CHECK (url ~ '^https?://'),"
+"  title text NOT NULL, format mime_type, category text,"
+"  doc_date date, language text DEFAULT 'en',"
+"  access access_level NOT NULL DEFAULT 'internal',"
+  sha256 text CHECK (sha256 ~ '^[0-9a-f]{64}$')
+);
+
+-- ============================ PROJECTS & CLASSIFICATION ============================
+CREATE TABLE project (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  org_id bigint NOT NULL REFERENCES organisation,"
+"  code text NOT NULL, iati_identifier text UNIQUE, title text NOT NULL,"
+"  status smallint NOT NULL DEFAULT 2 CHECK (status BETWEEN 1 AND 6),"
+"  planned_start date, planned_end date, actual_start date, actual_end date,"
+"  humanitarian boolean NOT NULL DEFAULT false,"
+"  activity_scope smallint CHECK (activity_scope BETWEEN 1 AND 8),"
+"  internal_type project_type,"
+"  default_aid_type text, aid_type_list text GENERATED ALWAYS AS ('AidType'::text) STORED,"
+"  default_currency char(3), currency_list text GENERATED ALWAYS AS ('Currency'::text) STORED,"
+"  hierarchy smallint NOT NULL DEFAULT 1 CHECK (hierarchy IN (1,2)),"
+"  capital_spend numeric(5,2) CHECK (capital_spend BETWEEN 0 AND 100),"
+"  created_at timestamptz NOT NULL DEFAULT now(),"
+"  updated_at timestamptz NOT NULL DEFAULT now(),"
+"  UNIQUE (org_id, code),"
+"  CHECK (planned_end IS NULL OR planned_start IS NULL OR planned_end >= planned_start),"
+"  CHECK (actual_end  IS NULL OR actual_start  IS NULL OR actual_end  >= actual_start),"
+"  FOREIGN KEY (aid_type_list, default_aid_type) REFERENCES codelist (list, code),"
+"  FOREIGN KEY (currency_list, default_currency) REFERENCES codelist (list, code)"
+);
+CREATE TABLE project_org (
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  org_id bigint NOT NULL REFERENCES organisation,"
+"  role smallint NOT NULL CHECK (role IN (1,2,3,4)),"
+"  PRIMARY KEY (project_id, org_id, role)"
+);
+CREATE INDEX project_org_org_idx ON project_org (org_id);
+CREATE TABLE project_country (
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  country iso_country NOT NULL, pct numeric(5,2) CHECK (pct > 0 AND pct <= 100),"
+"  PRIMARY KEY (project_id, country)"
+);
+CREATE TABLE project_sector (
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  vocabulary text NOT NULL DEFAULT '1', code text NOT NULL,"
+"  pct numeric(5,2) CHECK (pct > 0 AND pct <= 100),"
+"  PRIMARY KEY (project_id, vocabulary, code),"
+"  FOREIGN KEY (vocabulary, code) REFERENCES codelist (list, code)"
+);
+CREATE TABLE project_marker (
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  marker smallint NOT NULL CHECK (marker BETWEEN 1 AND 12),"
+"  significance smallint NOT NULL,"
+"  PRIMARY KEY (project_id, marker),"
+"  CHECK (significance IN (0,1,2) OR (marker = 1 AND significance = 3))"
+);
+CREATE TABLE project_tag (
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  vocabulary smallint NOT NULL CHECK (vocabulary IN (1,2,3,4,5,99)),"
+"  code text NOT NULL,"
+"  PRIMARY KEY (project_id, vocabulary, code)"
+);
+CREATE TABLE related_project (
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  related_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  type smallint NOT NULL CHECK (type BETWEEN 1 AND 5),"
+"  PRIMARY KEY (project_id, related_id, type),"
+  CHECK (project_id <> related_id)
+);
+
+-- ============================ RESULTS FRAMEWORK ============================
+CREATE TABLE result (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  parent_result_id bigint, code text,"
+"  type smallint NOT NULL CHECK (type IN (1,2,3,9)),"
+"  title text NOT NULL,"
+"  UNIQUE (project_id, id), UNIQUE (project_id, code),"
+"  FOREIGN KEY (project_id, parent_result_id) REFERENCES result (project_id, id)"
+    DEFERRABLE INITIALLY IMMEDIATE
+);
+CREATE INDEX result_parent_idx ON result (parent_result_id);
+CREATE TABLE indicator (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  result_id bigint NOT NULL REFERENCES result ON DELETE CASCADE,"
+"  code text NOT NULL CHECK (code ~ '^[A-Z0-9_]+$'),"
+"  title text NOT NULL, definition text,"
+"  measure smallint NOT NULL CHECK (measure IN (1,2,3,4,5,9)),"
+"  unit text, numerator_def text, denominator_def text, method text,"
+"  ascending boolean NOT NULL DEFAULT true,"
+"  aggregation_status boolean,"
+"  frequency freq_code NOT NULL DEFAULT 'A',"
+"  data_source text, responsible_person text,"
+"  sdg_indicator text CHECK (sdg_indicator ~ '^[0-9]+\.[0-9a-z]+\.[0-9]+$'),"
+"  created_at timestamptz NOT NULL DEFAULT now(),"
+"  updated_at timestamptz NOT NULL DEFAULT now(),"
+"  UNIQUE (result_id, code)"
+);
+CREATE UNIQUE INDEX indicator_sdg_idx ON indicator (sdg_indicator) WHERE sdg_indicator IS NOT NULL;
+CREATE TABLE indicator_dimension (
+"  indicator_id bigint NOT NULL REFERENCES indicator ON DELETE CASCADE,"
+"  category_id bigint NOT NULL REFERENCES dim_category,"
+"  required boolean NOT NULL DEFAULT false,"
+"  PRIMARY KEY (indicator_id, category_id)"
+);
+CREATE INDEX indicator_dimension_cat_idx ON indicator_dimension (category_id);
+CREATE TABLE period (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  indicator_id bigint NOT NULL REFERENCES indicator ON DELETE CASCADE,"
+"  start_date date NOT NULL, end_date date NOT NULL,"
+"  CHECK (end_date >= start_date),"
+"  UNIQUE (id, indicator_id),"
+"  EXCLUDE USING gist (indicator_id WITH =, daterange(start_date, end_date, '[]') WITH &&)"
+);
+
+-- ============================ MEASUREMENT FACTS ============================
+CREATE TABLE disagg_set (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+  canonical_key text NOT NULL UNIQUE DEFAULT ''
+);
+INSERT INTO disagg_set (id) OVERRIDING SYSTEM VALUE VALUES (1);  -- '' = total
+CREATE TABLE disagg_set_option (
+"  set_id bigint NOT NULL REFERENCES disagg_set ON DELETE CASCADE,"
+"  option_id bigint NOT NULL, category_id bigint NOT NULL,"
+"  PRIMARY KEY (set_id, option_id),"
+"  UNIQUE (set_id, category_id),"
+"  FOREIGN KEY (option_id, category_id) REFERENCES dim_option (id, category_id)"
+);
+CREATE INDEX disagg_set_option_opt_idx ON disagg_set_option (option_id);
+CREATE TABLE datapoint (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  indicator_id bigint NOT NULL, period_id bigint NOT NULL,"
+"  kind datapoint_kind NOT NULL,"
+"  disagg_set_id bigint NOT NULL DEFAULT 1 REFERENCES disagg_set,"
+"  location_id bigint REFERENCES location,"
+"  value_num numeric(20,4) CHECK (value_num >= 0),"
+"  value_text text, comment text,"
+"  baseline_year int CHECK (baseline_year BETWEEN 1900 AND 2100),"
+"  dqa_status dqa_status NOT NULL DEFAULT 'draft',"
+"  verified_by text, verified_at timestamptz,"
+"  recorded_by text NOT NULL,"
+"  created_at timestamptz NOT NULL DEFAULT now(),"
+"  updated_at timestamptz NOT NULL DEFAULT now(),"
+"  FOREIGN KEY (period_id, indicator_id) REFERENCES period (id, indicator_id),"
+"  UNIQUE NULLS NOT DISTINCT (indicator_id, period_id, kind, location_id, disagg_set_id),"
+"  CHECK (value_num IS NOT NULL OR value_text IS NOT NULL),"
+"  CHECK (dqa_status NOT IN ('verified','approved')"
+         OR (verified_by IS NOT NULL AND verified_at IS NOT NULL))
+);
+CREATE INDEX datapoint_set_idx      ON datapoint (disagg_set_id);
+CREATE INDEX datapoint_location_idx ON datapoint (location_id) WHERE location_id IS NOT NULL;
+"CREATE INDEX datapoint_pending_idx  ON datapoint (dqa_status) WHERE dqa_status IN ('draft','submitted');"
+"CREATE INDEX datapoint_values_idx   ON datapoint (indicator_id, period_id) INCLUDE (kind, value_num);"
+CREATE INDEX datapoint_created_brin ON datapoint USING brin (created_at);
+CREATE TABLE evidence (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  datapoint_id bigint NOT NULL REFERENCES datapoint ON DELETE CASCADE,"
+"  document_id bigint NOT NULL REFERENCES document,"
+"  UNIQUE (datapoint_id, document_id)"
+);
+CREATE INDEX evidence_dp_idx ON evidence (datapoint_id);
+CREATE TABLE datapoint_audit (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  datapoint_id bigint NOT NULL,"
+"  op char(1) NOT NULL CHECK (op IN ('I','U','D')),"
+"  changed_at timestamptz NOT NULL DEFAULT now(),"
+"  changed_by text NOT NULL DEFAULT current_user,"
+"  old_row jsonb, new_row jsonb"
+);
+"CREATE INDEX datapoint_audit_dp_idx ON datapoint_audit (datapoint_id, changed_at DESC);"
+
+-- ============================ TEMPLATES ============================
+CREATE TABLE indicator_template (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  project_type project_type NOT NULL,"
+"  code text NOT NULL, title text NOT NULL,"
+"  measure smallint NOT NULL CHECK (measure IN (1,2,3,4,5,9)),"
+"  unit text, numerator_def text, denominator_def text,"
+"  ascending boolean NOT NULL DEFAULT true,"
+"  frequency freq_code NOT NULL DEFAULT 'A',"
+"  result_type smallint NOT NULL CHECK (result_type IN (1,2,3,9)),"
+"  sdg_target text CHECK (sdg_target ~ '^[0-9]+\.[0-9a-z]+$'),"
+"  UNIQUE (project_type, code)"
+);
+CREATE TABLE indicator_template_dimension (
+"  template_id bigint NOT NULL REFERENCES indicator_template ON DELETE CASCADE,"
+"  category_id bigint NOT NULL REFERENCES dim_category,"
+"  required boolean NOT NULL DEFAULT false,"
+"  PRIMARY KEY (template_id, category_id)"
+);
+
+-- ============================ FUNDING ============================
+CREATE TABLE budget (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  type smallint NOT NULL CHECK (type IN (1,2)),"
+"  period_start date NOT NULL, period_end date NOT NULL,"
+"  currency char(3) NOT NULL, currency_list text GENERATED ALWAYS AS ('Currency'::text) STORED,"
+"  value_date date NOT NULL, value numeric(18,2) NOT NULL,"
+"  CHECK (period_end >= period_start),"
+"  CHECK (period_end < period_start + interval '1 year'),"
+"  UNIQUE (project_id, type, period_start, period_end),"
+"  FOREIGN KEY (currency_list, currency) REFERENCES codelist (list, code)"
+);
+CREATE TABLE budget_line (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  ref text NOT NULL, name text NOT NULL,"
+"  UNIQUE (project_id, ref)"
+);
+CREATE TABLE budget_line_amount (
+"  budget_id bigint NOT NULL REFERENCES budget ON DELETE CASCADE,"
+"  line_id bigint NOT NULL REFERENCES budget_line ON DELETE CASCADE,"
+"  value numeric(18,2) NOT NULL,"
+"  PRIMARY KEY (budget_id, line_id)"
+);
+CREATE TABLE planned_disbursement (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  period_start date NOT NULL, period_end date NOT NULL,"
+"  currency char(3) NOT NULL, currency_list text GENERATED ALWAYS AS ('Currency'::text) STORED,"
+"  value_date date NOT NULL, value numeric(18,2) NOT NULL,"
+"  CHECK (period_end >= period_start),"
+"  FOREIGN KEY (currency_list, currency) REFERENCES codelist (list, code)"
+);
+CREATE TABLE transaction (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  ref text, type smallint NOT NULL CHECK (type BETWEEN 1 AND 13),"
+"  txn_date date NOT NULL,"
+"  currency char(3) NOT NULL, currency_list text GENERATED ALWAYS AS ('Currency'::text) STORED,"
+"  value_date date NOT NULL, value numeric(18,2) NOT NULL,"
+"  provider_org_id bigint REFERENCES organisation, provider_activity_ref text,"
+"  receiver_org_id bigint REFERENCES organisation, receiver_activity_ref text,"
+"  flow_type text,    flow_list    text GENERATED ALWAYS AS ('FlowType'::text)    STORED,"
+"  finance_type text, finance_list text GENERATED ALWAYS AS ('FinanceType'::text) STORED,"
+"  aid_type text,     aid_list     text GENERATED ALWAYS AS ('AidType'::text)     STORED,"
+"  tied_status smallint CHECK (tied_status IN (3,4,5)),"
+"  disbursement_channel smallint,"
+"  budget_line_id bigint REFERENCES budget_line,"
+"  humanitarian boolean NOT NULL DEFAULT false,"
+"  description text,"
+"  UNIQUE (project_id, ref),"
+"  FOREIGN KEY (currency_list, currency)    REFERENCES codelist (list, code),"
+"  FOREIGN KEY (flow_list, flow_type)       REFERENCES codelist (list, code),"
+"  FOREIGN KEY (finance_list, finance_type) REFERENCES codelist (list, code),"
+"  FOREIGN KEY (aid_list, aid_type)         REFERENCES codelist (list, code)"
+);
+"CREATE INDEX txn_project_type_date_idx ON transaction (project_id, type, txn_date);"
+CREATE INDEX txn_provider_idx ON transaction (provider_org_id);
+CREATE INDEX txn_receiver_idx ON transaction (receiver_org_id);
+CREATE INDEX txn_line_idx     ON transaction (budget_line_id);
+CREATE TABLE transaction_sector (
+"  transaction_id bigint NOT NULL REFERENCES transaction ON DELETE CASCADE,"
+"  vocabulary text NOT NULL DEFAULT '1', code text NOT NULL,"
+"  pct numeric(5,2) CHECK (pct > 0 AND pct <= 100),"
+"  PRIMARY KEY (transaction_id, vocabulary, code),"
+"  FOREIGN KEY (vocabulary, code) REFERENCES codelist (list, code)"
+);
+
+-- ============================ EVALUATION ============================
+CREATE TABLE evaluation (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  code text NOT NULL UNIQUE, title text NOT NULL,"
+"  type evaluation_type NOT NULL,"
+"  status evaluation_status NOT NULL DEFAULT 'planned',"
+"  purpose text, scope text, background text, exec_summary text,"
+"  acknowledgements text, disclaimer text,"
+"  commissioner_org_id bigint REFERENCES organisation,"
+"  lead_evaluator_org_id bigint REFERENCES organisation,"
+"  design study_design, methodology text, limitations text, sampling_approach text,"
+"  reporting_standard text,"
+"  sms_level smallint CHECK (sms_level BETWEEN 1 AND 5),"
+"  ethics_approved boolean NOT NULL DEFAULT false,"
+"  independence_declared boolean NOT NULL DEFAULT false,"
+"  start_date date, end_date date,"
+"  report_document_id bigint REFERENCES document, published_at date,"
+"  budget_line_id bigint REFERENCES budget_line,"
+"  budget_ceiling numeric(18,2), budget_currency char(3),"
+"  application_deadline date, submission_instructions text, selection_criteria text,"
+"  created_at timestamptz NOT NULL DEFAULT now(),"
+"  updated_at timestamptz NOT NULL DEFAULT now(),"
+"  CHECK (end_date IS NULL OR start_date IS NULL OR end_date >= start_date),"
+  CHECK (status <> 'published' OR report_document_id IS NOT NULL)
+);
+CREATE TABLE evaluation_project (
+"  evaluation_id bigint NOT NULL REFERENCES evaluation ON DELETE CASCADE,"
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  PRIMARY KEY (evaluation_id, project_id)"
+);
+CREATE TABLE evaluation_question (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  evaluation_id bigint NOT NULL REFERENCES evaluation ON DELETE CASCADE,"
+"  seq smallint NOT NULL, question text NOT NULL,"
+"  rationale text, method text, data_sources text,"
+"  UNIQUE (evaluation_id, seq)"
+);
+CREATE TABLE evaluation_question_criterion (
+"  question_id bigint NOT NULL REFERENCES evaluation_question ON DELETE CASCADE,"
+"  criterion dac_criterion NOT NULL,"
+"  PRIMARY KEY (question_id, criterion)"
+);
+CREATE TABLE evaluation_question_indicator (
+"  question_id bigint NOT NULL REFERENCES evaluation_question ON DELETE CASCADE,"
+"  indicator_id bigint NOT NULL REFERENCES indicator ON DELETE CASCADE,"
+"  PRIMARY KEY (question_id, indicator_id)"
+);
+CREATE TABLE evaluation_matrix_cell (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  question_id bigint NOT NULL REFERENCES evaluation_question ON DELETE CASCADE,"
+"  criterion dac_criterion NOT NULL,"
+"  judgement_criteria text, indicators text, data_sources text,"
+"  collection_method text, analysis_method text,"
+"  UNIQUE (question_id, criterion)"
+);
+CREATE TABLE evaluation_criterion_rating (
+"  evaluation_id bigint NOT NULL REFERENCES evaluation ON DELETE CASCADE,"
+"  criterion dac_criterion NOT NULL,"
+"  rating smallint CHECK (rating BETWEEN 1 AND 6),"
+"  scale_max smallint NOT NULL DEFAULT 4 CHECK (scale_max IN (4,5,6)),"
+"  rationale text,"
+"  PRIMARY KEY (evaluation_id, criterion),"
+  CHECK (rating IS NULL OR rating <= scale_max)
+);
+CREATE TABLE evaluation_team (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  evaluation_id bigint NOT NULL REFERENCES evaluation ON DELETE CASCADE,"
+"  org_id bigint REFERENCES organisation,"
+"  person_name text NOT NULL, role team_role NOT NULL,"
+"  coi_declared boolean NOT NULL DEFAULT false, coi_notes text,"
+"  contracted_days numeric(6,1), fee numeric(18,2), currency char(3)"
+);
+CREATE TABLE evaluation_deliverable (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  evaluation_id bigint NOT NULL REFERENCES evaluation ON DELETE CASCADE,"
+"  name text NOT NULL,"
+"  due_date date, submitted_date date, accepted_date date,"
+"  document_id bigint REFERENCES document,"
+"  UNIQUE (evaluation_id, name),"
+  CHECK (accepted_date IS NULL OR document_id IS NOT NULL)
+);
+CREATE TABLE evaluation_ethics (
+"  evaluation_id bigint PRIMARY KEY REFERENCES evaluation ON DELETE CASCADE,"
+"  approval_ref text, approval_body text, approval_date date,"
+"  consent_approach text, data_protection_basis text,"
+"  safeguarding_measures text, do_no_harm_assessment text,"
+  anonymisation boolean NOT NULL DEFAULT true
+);
+CREATE TABLE evaluation_sample (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  evaluation_id bigint NOT NULL REFERENCES evaluation ON DELETE CASCADE,"
+"  arm text NOT NULL, stratum text,"
+"  target_n int CHECK (target_n > 0),"
+"  achieved_n int CHECK (achieved_n >= 0),"
+"  attrition_n int CHECK (attrition_n >= 0),"
+"  power_calculation text,"
+"  UNIQUE NULLS NOT DISTINCT (evaluation_id, arm, stratum)"
+);
+CREATE TABLE evaluation_dataset (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  evaluation_id bigint NOT NULL REFERENCES evaluation ON DELETE CASCADE,"
+"  code text NOT NULL, title text NOT NULL,"
+"  instrument text, round text,"
+"  collection_start date, collection_end date,"
+"  n_records int CHECK (n_records >= 0),"
+"  unit_of_observation text,"
+"  contains_pii boolean NOT NULL DEFAULT false,"
+"  access access_level NOT NULL DEFAULT 'restricted',"
+"  ddi_document_id bigint REFERENCES document,"
+"  data_document_id bigint REFERENCES document,"
+"  UNIQUE (evaluation_id, code)"
+);
+CREATE TABLE evaluation_risk (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  evaluation_id bigint NOT NULL REFERENCES evaluation ON DELETE CASCADE,"
+"  seq smallint NOT NULL, category text, description text NOT NULL,"
+"  likelihood smallint CHECK (likelihood BETWEEN 1 AND 5),"
+"  impact smallint CHECK (impact BETWEEN 1 AND 5),"
+"  mitigation text, owner text,"
+"  UNIQUE (evaluation_id, seq)"
+);
+CREATE TABLE finding (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  evaluation_id bigint NOT NULL REFERENCES evaluation ON DELETE CASCADE,"
+"  seq smallint NOT NULL,"
+"  kind finding_kind NOT NULL DEFAULT 'finding',"
+"  statement text NOT NULL,"
+"  criterion dac_criterion,"
+"  certainty evidence_certainty,"
+"  limitations text,"
+"  UNIQUE (evaluation_id, seq)"
+);
+CREATE TABLE finding_question (
+"  finding_id bigint NOT NULL REFERENCES finding ON DELETE CASCADE,"
+"  question_id bigint NOT NULL REFERENCES evaluation_question ON DELETE CASCADE,"
+"  PRIMARY KEY (finding_id, question_id)"
+);
+CREATE TABLE finding_datapoint (
+"  finding_id bigint NOT NULL REFERENCES finding ON DELETE CASCADE,"
+"  datapoint_id bigint NOT NULL REFERENCES datapoint ON DELETE CASCADE,"
+"  role text,"
+"  PRIMARY KEY (finding_id, datapoint_id)"
+);
+CREATE TABLE finding_document (
+"  finding_id bigint NOT NULL REFERENCES finding ON DELETE CASCADE,"
+"  document_id bigint NOT NULL REFERENCES document,"
+"  role text,"
+"  PRIMARY KEY (finding_id, document_id)"
+);
+CREATE TABLE recommendation (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  evaluation_id bigint NOT NULL REFERENCES evaluation ON DELETE CASCADE,"
+"  seq smallint NOT NULL, statement text NOT NULL,"
+"  priority smallint CHECK (priority BETWEEN 1 AND 3),"
+"  addressee_org_id bigint REFERENCES organisation,"
+"  rationale text,"
+"  UNIQUE (evaluation_id, seq)"
+);
+CREATE TABLE recommendation_finding (
+"  recommendation_id bigint NOT NULL REFERENCES recommendation ON DELETE CASCADE,"
+"  finding_id bigint NOT NULL REFERENCES finding ON DELETE CASCADE,"
+"  PRIMARY KEY (recommendation_id, finding_id)"
+);
+CREATE TABLE management_response (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  recommendation_id bigint NOT NULL UNIQUE REFERENCES recommendation ON DELETE CASCADE,"
+"  status response_status NOT NULL,"
+"  rationale text,"
+"  responded_by text NOT NULL, responded_at date NOT NULL,"
+  CHECK (status = 'accepted' OR rationale IS NOT NULL)
+);
+CREATE TABLE action (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  recommendation_id bigint NOT NULL REFERENCES recommendation ON DELETE CASCADE,"
+"  seq smallint NOT NULL, description text NOT NULL,"
+"  owner_org_id bigint REFERENCES organisation, owner_name text,"
+"  due_date date NOT NULL,"
+"  status action_status NOT NULL DEFAULT 'not_started',"
+"  completed_date date,"
+"  verification_document_id bigint REFERENCES document,"
+"  verified_by text, verified_at date,"
+"  UNIQUE (recommendation_id, seq),"
+  CHECK (status <> 'completed' OR (completed_date IS NOT NULL
+         AND verification_document_id IS NOT NULL AND verified_by IS NOT NULL))
+);
+CREATE INDEX action_due_idx ON action (due_date) WHERE status <> 'completed';
+CREATE INDEX action_owner_idx ON action (owner_org_id);
+CREATE TABLE evaluation_quality_check (
+"  evaluation_id bigint NOT NULL REFERENCES evaluation ON DELETE CASCADE,"
+"  item text NOT NULL,"
+"  score smallint CHECK (score BETWEEN 0 AND 4),"
+"  comment text, assessor text NOT NULL, assessed_at date NOT NULL,"
+"  PRIMARY KEY (evaluation_id, item)"
+);
+CREATE TABLE evaluation_use (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  evaluation_id bigint NOT NULL REFERENCES evaluation ON DELETE CASCADE,"
+"  use_type text NOT NULL, description text NOT NULL,"
+"  used_by_org_id bigint REFERENCES organisation,"
+"  used_at date, document_id bigint REFERENCES document"
+);
+
+-- ============================ BENEFICIARY & ACCOUNTABILITY ============================
+CREATE TABLE beneficiary (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  external_ref text UNIQUE,"
+"  btype beneficiary_type NOT NULL DEFAULT 'individual',"
+"  country iso_country, admin1 text, admin2 text,"
+"  safeguarding_concern boolean NOT NULL DEFAULT false,"
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX beneficiary_country_idx ON beneficiary (country);
+CREATE TABLE consent (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  beneficiary_id bigint NOT NULL REFERENCES beneficiary ON DELETE CASCADE,"
+"  purpose text NOT NULL,"
+"  status consent_status NOT NULL DEFAULT 'not_sought',"
+"  granted_at date, withdrawn_at date,"
+"  method text, legal_basis text, recorded_by text NOT NULL,"
+"  UNIQUE (beneficiary_id, purpose),"
+"  CHECK (status <> 'granted'   OR granted_at IS NOT NULL),"
+  CHECK (status <> 'withdrawn' OR withdrawn_at IS NOT NULL)
+);
+CREATE TABLE datapoint_beneficiary (
+"  datapoint_id bigint NOT NULL REFERENCES datapoint ON DELETE CASCADE,"
+"  beneficiary_id bigint NOT NULL REFERENCES beneficiary ON DELETE CASCADE,"
+"  PRIMARY KEY (datapoint_id, beneficiary_id)"
+);
+CREATE INDEX dpb_beneficiary_idx ON datapoint_beneficiary (beneficiary_id);
+CREATE TABLE complaint (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  ref text NOT NULL UNIQUE,"
+"  project_id bigint NOT NULL REFERENCES project,"
+"  category complaint_category NOT NULL,"
+"  severity complaint_severity NOT NULL DEFAULT 'low',"
+"  channel feedback_channel,"
+"  received_at date NOT NULL, received_by text NOT NULL,"
+"  description text,"
+"  consent_to_share boolean NOT NULL DEFAULT false,"
+"  beneficiary_id bigint REFERENCES beneficiary,"
+"  status complaint_status NOT NULL DEFAULT 'received',"
+"  resolution text, resolved_at date, resolved_by text, referred_to text,"
+"  is_safeguarding boolean NOT NULL DEFAULT false,"
+"  created_at timestamptz NOT NULL DEFAULT now(),"
+"  updated_at timestamptz NOT NULL DEFAULT now(),"
+"  CHECK (category NOT IN ('sensitive','safeguarding') OR is_safeguarding),"
+"  CHECK (status NOT IN ('resolved','closed') OR (resolved_at IS NOT NULL AND resolution IS NOT NULL))"
+);
+"CREATE INDEX complaint_project_status_idx ON complaint (project_id, status);"
+CREATE TABLE complaint_action (
+"  complaint_id bigint NOT NULL REFERENCES complaint ON DELETE CASCADE,"
+"  action_id bigint NOT NULL REFERENCES action ON DELETE CASCADE,"
+"  PRIMARY KEY (complaint_id, action_id)"
+);
+CREATE TABLE safeguarding_incident (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  ref text NOT NULL UNIQUE,"
+"  project_id bigint NOT NULL REFERENCES project,"
+"  reported_at date NOT NULL, reported_by text,"
+"  anonymous boolean NOT NULL DEFAULT false,"
+"  category text NOT NULL,"
+"  severity complaint_severity NOT NULL DEFAULT 'medium',"
+"  victim_ref text,"
+"  status incident_status NOT NULL DEFAULT 'reported',"
+"  referred_to text, outcome text,"
+"  closed_at date, closed_by text,"
+"  complaint_id bigint REFERENCES complaint,"
+"  created_at timestamptz NOT NULL DEFAULT now(),"
+  CHECK (status <> 'closed' OR (closed_at IS NOT NULL AND outcome IS NOT NULL))
+);
+
+-- ============================ DESIGN & DATA GOVERNANCE ============================
+CREATE TABLE result_assumption (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  result_id bigint NOT NULL REFERENCES result ON DELETE CASCADE,"
+"  statement text NOT NULL,"
+"  holds boolean, verified_at date,"
+"  evidence_document_id bigint REFERENCES document,"
+"  UNIQUE (result_id, statement)"
+);
+CREATE TABLE project_risk (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  seq smallint NOT NULL, category text, description text NOT NULL,"
+"  likelihood smallint CHECK (likelihood BETWEEN 1 AND 5),"
+"  impact smallint CHECK (impact BETWEEN 1 AND 5),"
+"  mitigation text, owner text,"
+"  status risk_status NOT NULL DEFAULT 'open',"
+"  linked_result_id bigint REFERENCES result,"
+"  created_at timestamptz NOT NULL DEFAULT now(),"
+"  UNIQUE (project_id, seq)"
+);
+CREATE TABLE indicator_version (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  indicator_id bigint NOT NULL REFERENCES indicator ON DELETE CASCADE,"
+"  version int NOT NULL,"
+"  superseded_on date NOT NULL DEFAULT CURRENT_DATE,"
+"  title text NOT NULL, definition text,"
+"  measure smallint, unit text,"
+"  numerator_def text, denominator_def text, method text,"
+"  rationale text NOT NULL, changed_by text NOT NULL,"
+"  UNIQUE (indicator_id, version)"
+);
+CREATE TABLE datapoint_lineage (
+"  datapoint_id bigint PRIMARY KEY REFERENCES datapoint ON DELETE CASCADE,"
+"  source_system_id bigint NOT NULL REFERENCES source_system,"
+"  source_ref text, collected_at timestamptz,"
+"  ingested_at timestamptz NOT NULL DEFAULT now(),"
+"  transformed boolean NOT NULL DEFAULT false,"
+"  transformation_note text, etl_run_id text"
+);
+CREATE TABLE indicator_validation_rule (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  indicator_id bigint NOT NULL REFERENCES indicator ON DELETE CASCADE,"
+"  rule text NOT NULL,"
+"  min_value numeric(20,4), max_value numeric(20,4),"
+"  severity text NOT NULL DEFAULT 'error' CHECK (severity IN ('error','warning'))"
+);
+CREATE TABLE indicator_aggregation (
+"  indicator_id bigint PRIMARY KEY REFERENCES indicator ON DELETE CASCADE,"
+"  method aggregation_method NOT NULL,"
+"  weight_source text, formula text,"
+"  rollup_from text, rollup_to text, note text"
+);
+CREATE TABLE geo_rollup (
+"  child_location_id bigint NOT NULL REFERENCES location ON DELETE CASCADE,"
+"  parent_location_id bigint NOT NULL REFERENCES location,"
+"  PRIMARY KEY (child_location_id, parent_location_id),"
+  CHECK (child_location_id <> parent_location_id)
+);
+
+-- ============================ LEARNING & VfM ============================
+CREATE TABLE learning_log (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  log_date date NOT NULL,"
+"  entry_type text NOT NULL CHECK (entry_type IN ('after_action_review','lesson','adaptation','decision')),"
+"  statement text NOT NULL, context text,"
+"  decision_made text, decided_by text,"
+"  implemented boolean NOT NULL DEFAULT false,"
+"  evaluation_id bigint REFERENCES evaluation,"
+"  source_finding_id bigint REFERENCES finding,"
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX learning_project_idx ON learning_log (project_id);
+CREATE TABLE vfm_indicator (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  project_id bigint NOT NULL REFERENCES project ON DELETE CASCADE,"
+"  dimension text NOT NULL CHECK (dimension IN ('economy','efficiency','effectiveness','equity','cost_effectiveness')),"
+"  name text NOT NULL,"
+"  unit_cost numeric(20,4), unit text,"
+"  denominator_indicator_id bigint REFERENCES indicator,"
+"  period_start date, period_end date,"
+"  currency char(3), note text,"
+"  UNIQUE (project_id, dimension, name),"
+  CHECK (period_end IS NULL OR period_start IS NULL OR period_end >= period_start)
+);
+
+-- ============================ DATA COLLECTION ============================
+CREATE TABLE collection_instrument (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  code text NOT NULL UNIQUE, name text NOT NULL,"
+"  form_type text, version text,"
+  document_id bigint REFERENCES document
+);
+CREATE TABLE collection_round (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  project_id bigint NOT NULL REFERENCES project,"
+"  instrument_id bigint REFERENCES collection_instrument,"
+"  round text NOT NULL, mode collection_mode,"
+"  planned_start date, planned_end date,"
+"  actual_start date, actual_end date,"
+"  target_n int CHECK (target_n >= 0),"
+"  achieved_n int CHECK (achieved_n >= 0),"
+"  response_rate numeric(5,2) CHECK (response_rate BETWEEN 0 AND 100),"
+"  ddi_document_id bigint REFERENCES document,"
+"  status text NOT NULL DEFAULT 'planned',"
+"  UNIQUE (project_id, round)"
+);
+CREATE TABLE collection_round_indicator (
+"  round_id bigint NOT NULL REFERENCES collection_round ON DELETE CASCADE,"
+"  indicator_id bigint NOT NULL REFERENCES indicator ON DELETE CASCADE,"
+"  PRIMARY KEY (round_id, indicator_id)"
+);
+CREATE TABLE enumerator (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  org_id bigint REFERENCES organisation,"
+"  person_name text NOT NULL,"
+"  trained boolean NOT NULL DEFAULT false, training_date date"
+);
+CREATE TABLE round_enumerator (
+"  round_id bigint NOT NULL REFERENCES collection_round ON DELETE CASCADE,"
+"  enumerator_id bigint NOT NULL REFERENCES enumerator ON DELETE CASCADE,"
+"  PRIMARY KEY (round_id, enumerator_id)"
+);
+
+-- ============================ DATA GOVERNANCE ============================
+CREATE TABLE data_sharing_agreement (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  ref text NOT NULL UNIQUE,"
+"  counterparty_org_id bigint REFERENCES organisation,"
+"  purpose text NOT NULL,"
+"  legal_basis governance_basis NOT NULL,"
+"  data_classes text,"
+"  effective_from date, expires date,"
+"  document_id bigint REFERENCES document,"
+  CHECK (expires IS NULL OR effective_from IS NULL OR expires >= effective_from)
+);
+CREATE TABLE retention_schedule (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  data_class text NOT NULL UNIQUE,"
+"  retention_period text NOT NULL,"
+"  legal_basis text, disposal_method text, review_date date"
+);
+CREATE TABLE pii_register (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  project_id bigint REFERENCES project,"
+"  data_class text NOT NULL,"
+"  contains_pii boolean NOT NULL DEFAULT true,"
+"  lawful_basis governance_basis,"
+"  retention_schedule_id bigint REFERENCES retention_schedule,"
+"  dpo_reviewed boolean NOT NULL DEFAULT false,"
+  note text
+);
+CREATE TABLE data_breach (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  ref text NOT NULL UNIQUE,"
+"  detected_at date NOT NULL,"
+"  affected_data_class text, affected_records int,"
+"  severity complaint_severity NOT NULL DEFAULT 'medium',"
+"  status breach_status NOT NULL DEFAULT 'suspected',"
+"  regulatory_reported boolean NOT NULL DEFAULT false,"
+"  reported_to_authority_at date,"
+"  mitigation text, document_id bigint REFERENCES document"
+);
+
+-- ============================ AUTH ============================
+CREATE TABLE app_user (
+"  id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,"
+"  email text NOT NULL UNIQUE CHECK (email ~* '^[^@[:space:]]+@[^@[:space:]]+\.[^@[:space:]]+$'),"
+"  hashed_password text NOT NULL,"
+"  full_name text NOT NULL,"
+"  org_id bigint REFERENCES organisation,"
+"  role user_role NOT NULL DEFAULT 'viewer',"
+"  is_active boolean NOT NULL DEFAULT true,"
+"  last_login_at timestamptz,"
+"  created_at timestamptz NOT NULL DEFAULT now(),"
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- ============================ FUNCTIONS ============================
+CREATE FUNCTION touch_updated_at() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN NEW.updated_at := now(); RETURN NEW; END $$;
+
+CREATE FUNCTION maintain_canonical_key() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE r record;
+BEGIN
+  FOR r IN SELECT DISTINCT set_id FROM (
+             SELECT set_id FROM new_rows UNION SELECT set_id FROM old_rows) u LOOP
+    UPDATE disagg_set s
+"    SET canonical_key = COALESCE((SELECT string_agg(option_id::text, ',' ORDER BY option_id)"
+"                                  FROM disagg_set_option WHERE set_id = r.set_id), '')"
+    WHERE s.id = r.set_id;
+  END LOOP;
+  RETURN NULL;
+END $$;
+
+CREATE FUNCTION guard_disagg_set() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE sid bigint;
+BEGIN
+"  sid := CASE WHEN TG_OP IN ('UPDATE','DELETE') THEN OLD.set_id ELSE NEW.set_id END;"
+  IF sid = 1 THEN RAISE EXCEPTION 'The total (empty) disagg_set is immutable'; END IF;
+"  IF TG_OP IN ('UPDATE','DELETE') AND EXISTS (SELECT 1 FROM datapoint WHERE disagg_set_id = sid) THEN"
+"    RAISE EXCEPTION 'Disagg set % is referenced by datapoints and is immutable', sid;"
+  END IF;
+  IF TG_OP = 'DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
+END $$;
+
+CREATE FUNCTION result_no_cycle() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE cur bigint := NEW.parent_result_id;
+BEGIN
+  WHILE cur IS NOT NULL LOOP
+"    IF cur = NEW.id THEN RAISE EXCEPTION 'Cycle in results hierarchy at result %', NEW.id; END IF;"
+    SELECT parent_result_id INTO cur FROM result WHERE id = cur;
+  END LOOP;
+  RETURN NEW;
+END $$;
+
+CREATE FUNCTION validate_datapoint() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE ind indicator; p_start date; p_end date;
+BEGIN
+  SELECT * INTO ind FROM indicator WHERE id = NEW.indicator_id;
+"  SELECT start_date, end_date INTO p_start, p_end FROM period WHERE id = NEW.period_id;"
+  IF ind.measure = 5 THEN
+    IF NEW.value_num IS NOT NULL OR NEW.value_text IS NULL THEN
+"      RAISE EXCEPTION 'Qualitative indicator %: use value_text only', ind.code;"
+    END IF;
+  ELSIF NEW.value_num IS NULL THEN
+"    RAISE EXCEPTION 'Quantitative indicator % requires value_num', ind.code;"
+  END IF;
+  IF ind.measure = 2 AND NEW.value_num NOT BETWEEN 0 AND 100 THEN
+"    RAISE EXCEPTION 'Percentage indicator % out of range: %', ind.code, NEW.value_num;"
+  END IF;
+  IF EXISTS (SELECT 1 FROM disagg_set_option s
+             WHERE s.set_id = NEW.disagg_set_id
+               AND NOT EXISTS (SELECT 1 FROM indicator_dimension d
+                               WHERE d.indicator_id = NEW.indicator_id
+                                 AND d.category_id = s.category_id)) THEN
+"    RAISE EXCEPTION 'Disagg set contains dimensions not declared for indicator %', ind.code;"
+  END IF;
+  IF EXISTS (SELECT 1 FROM indicator_dimension d
+             WHERE d.indicator_id = NEW.indicator_id AND d.required
+               AND NOT EXISTS (SELECT 1 FROM disagg_set_option s
+                               WHERE s.set_id = NEW.disagg_set_id
+                                 AND s.category_id = d.category_id)) THEN
+"    RAISE EXCEPTION 'Missing required disaggregation for indicator %', ind.code;"
+  END IF;
+  IF NEW.kind = 'baseline' THEN
+    NEW.baseline_year := EXTRACT(YEAR FROM p_start);
+"    IF p_start <> date_trunc('year', p_start)::date"
+"       OR p_end <> (date_trunc('year', p_start) + interval '1 year - 1 day')::date THEN"
+      RAISE EXCEPTION 'Baseline period must be a single calendar year';
+    END IF;
+  ELSE
+    NEW.baseline_year := NULL;
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE FUNCTION audit_datapoint() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+"  INSERT INTO datapoint_audit (datapoint_id, op, old_row, new_row)"
+"  VALUES (CASE WHEN TG_OP = 'DELETE' THEN OLD.id ELSE NEW.id END, left(TG_OP,1),"
+"          CASE WHEN TG_OP <> 'INSERT' THEN to_jsonb(OLD) END,"
+          CASE WHEN TG_OP <> 'DELETE' THEN to_jsonb(NEW) END);
+  IF TG_OP = 'DELETE' THEN RETURN OLD; ELSE RETURN NEW; END IF;
+END $$;
+
+"CREATE FUNCTION fx_convert(p_amount numeric, p_from char(3), p_to char(3), p_date date)"
+RETURNS numeric LANGUAGE sql STABLE AS $$
+  SELECT CASE WHEN p_from = p_to THEN p_amount
+              ELSE p_amount * (SELECT rate FROM fx_rate
+                               WHERE from_currency = p_from AND to_currency = p_to
+                                 AND rate_date <= p_date
+                               ORDER BY rate_date DESC LIMIT 1) END
+$$;
+
+CREATE FUNCTION disagg_set_for(p_options bigint[]) RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE k text; sid bigint;
+BEGIN
+"  k := (SELECT COALESCE(string_agg(o::text, ',' ORDER BY o), '') FROM unnest(p_options) o);"
+  SELECT id INTO sid FROM disagg_set WHERE canonical_key = k;
+  IF sid IS NOT NULL THEN RETURN sid; END IF;
+  INSERT INTO disagg_set (canonical_key) VALUES (k)
+    ON CONFLICT (canonical_key) DO NOTHING RETURNING id INTO sid;
+  IF sid IS NULL THEN
+    SELECT id INTO sid FROM disagg_set WHERE canonical_key = k; RETURN sid;
+  END IF;
+"  INSERT INTO disagg_set_option (set_id, option_id, category_id)"
+"  SELECT sid, id, category_id FROM dim_option WHERE id = ANY(p_options);"
+  RETURN sid;
+END $$;
+
+"CREATE FUNCTION instantiate_indicator(p_result_id bigint, p_template_id bigint)"
+RETURNS bigint LANGUAGE plpgsql AS $$
+DECLARE t indicator_template; new_id bigint;
+BEGIN
+  SELECT * INTO STRICT t FROM indicator_template WHERE id = p_template_id;
+"  INSERT INTO indicator (result_id, code, title, measure, unit,"
+"                         numerator_def, denominator_def, ascending, frequency)"
+"  VALUES (p_result_id, t.code, t.title, t.measure, t.unit,"
+"          t.numerator_def, t.denominator_def, t.ascending, t.frequency)"
+  RETURNING id INTO new_id;
+"  INSERT INTO indicator_dimension (indicator_id, category_id, required)"
+"  SELECT new_id, category_id, required"
+  FROM indicator_template_dimension WHERE template_id = p_template_id;
+  RETURN new_id;
+END $$;
+
+CREATE FUNCTION snapshot_indicator() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE v int;
+BEGIN
+  IF NEW.definition IS DISTINCT FROM OLD.definition OR NEW.title IS DISTINCT FROM OLD.title
+     OR NEW.measure <> OLD.measure OR NEW.unit IS DISTINCT FROM OLD.unit
+     OR NEW.numerator_def IS DISTINCT FROM OLD.numerator_def THEN
+"    SELECT COALESCE(MAX(version),0)+1 INTO v FROM indicator_version WHERE indicator_id = OLD.id;"
+"    INSERT INTO indicator_version (indicator_id, version, title, definition, measure, unit,"
+"      numerator_def, denominator_def, method, rationale, changed_by)"
+"    VALUES (OLD.id, v, OLD.title, OLD.definition, OLD.measure, OLD.unit,"
+"      OLD.numerator_def, OLD.denominator_def, OLD.method, 'auto snapshot on change', current_user);"
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE FUNCTION validate_datapoint_rules() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE r record;
+BEGIN
+"  FOR r IN SELECT severity, min_value, max_value, rule FROM indicator_validation_rule"
+           WHERE indicator_id = NEW.indicator_id LOOP
+    IF (r.min_value IS NOT NULL AND NEW.value_num < r.min_value)
+       OR (r.max_value IS NOT NULL AND NEW.value_num > r.max_value) THEN
+      IF r.severity = 'error' THEN
+"        RAISE EXCEPTION 'Value % violates rule [%] for indicator %', NEW.value_num, r.rule, NEW.indicator_id;"
+      ELSE
+"        RAISE WARNING 'Value % outside expected range [%] for indicator %', NEW.value_num, r.rule, NEW.indicator_id;"
+      END IF;
+    END IF;
+  END LOOP;
+  RETURN NEW;
+END $$;
+
+CREATE FUNCTION finding_question_scope() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF (SELECT evaluation_id FROM evaluation_question WHERE id = NEW.question_id) <>
+     (SELECT evaluation_id FROM finding WHERE id = NEW.finding_id) THEN
+"    RAISE EXCEPTION 'Finding % and question % belong to different evaluations',"
+"      NEW.finding_id, NEW.question_id;"
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE FUNCTION recommendation_finding_scope() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+  IF (SELECT evaluation_id FROM recommendation WHERE id = NEW.recommendation_id) <>
+     (SELECT evaluation_id FROM finding WHERE id = NEW.finding_id) THEN
+"    RAISE EXCEPTION 'Recommendation % and finding % belong to different evaluations',"
+"      NEW.recommendation_id, NEW.finding_id;"
+  END IF;
+  RETURN NEW;
+END $$;
+
+CREATE FUNCTION finding_datapoint_scope() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE ev bigint; proj bigint;
+BEGIN
+  SELECT evaluation_id INTO ev FROM finding WHERE id = NEW.finding_id;
+  SELECT r.project_id INTO proj
+  FROM datapoint dp
+  JOIN indicator i ON i.id = dp.indicator_id
+  JOIN result r ON r.id = i.result_id
+  WHERE dp.id = NEW.datapoint_id;
+  IF NOT EXISTS (SELECT 1 FROM evaluation_project ep
+                 WHERE ep.evaluation_id = ev AND ep.project_id = proj) THEN
+"    RAISE EXCEPTION 'Finding % may not cite datapoint % from out-of-scope project %',"
+"      NEW.finding_id, NEW.datapoint_id, proj;"
+  END IF;
+  RETURN NEW;
+END $$;
+
+-- ============================ TRIGGERS ============================
+CREATE TRIGGER project_touch   BEFORE UPDATE ON project   FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+CREATE TRIGGER indicator_touch BEFORE UPDATE ON indicator FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+CREATE TRIGGER datapoint_touch BEFORE UPDATE ON datapoint FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+CREATE TRIGGER complaint_touch BEFORE UPDATE ON complaint FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+CREATE TRIGGER app_user_touch  BEFORE UPDATE ON app_user  FOR EACH ROW EXECUTE FUNCTION touch_updated_at();
+CREATE TRIGGER result_cycle_guard BEFORE INSERT OR UPDATE OF parent_result_id ON result
+  FOR EACH ROW EXECUTE FUNCTION result_no_cycle();
+CREATE TRIGGER disagg_set_guard BEFORE INSERT OR UPDATE OR DELETE ON disagg_set_option
+  FOR EACH ROW EXECUTE FUNCTION guard_disagg_set();
+CREATE TRIGGER disagg_set_key AFTER INSERT OR UPDATE OR DELETE ON disagg_set_option
+  REFERENCING NEW TABLE AS new_rows OLD TABLE AS old_rows
+  FOR EACH STATEMENT EXECUTE FUNCTION maintain_canonical_key();
+CREATE TRIGGER datapoint_validate BEFORE INSERT OR UPDATE ON datapoint
+  FOR EACH ROW EXECUTE FUNCTION validate_datapoint();
+CREATE TRIGGER datapoint_rules BEFORE INSERT OR UPDATE ON datapoint
+  FOR EACH ROW EXECUTE FUNCTION validate_datapoint_rules();
+CREATE TRIGGER datapoint_audit AFTER INSERT OR UPDATE OR DELETE ON datapoint
+  FOR EACH ROW EXECUTE FUNCTION audit_datapoint();
+CREATE TRIGGER indicator_snapshot AFTER UPDATE ON indicator
+  FOR EACH ROW EXECUTE FUNCTION snapshot_indicator();
+CREATE TRIGGER finding_question_scope BEFORE INSERT OR UPDATE ON finding_question
+  FOR EACH ROW EXECUTE FUNCTION finding_question_scope();
+CREATE TRIGGER recommendation_finding_scope BEFORE INSERT OR UPDATE ON recommendation_finding
+  FOR EACH ROW EXECUTE FUNCTION recommendation_finding_scope();
+CREATE TRIGGER finding_datapoint_scope BEFORE INSERT OR UPDATE ON finding_datapoint
+  FOR EACH ROW EXECUTE FUNCTION finding_datapoint_scope();
+
+-- ============================ VIEWS ============================
+CREATE VIEW datapoint_dimension AS
+"SELECT dp.id AS datapoint_id, c.name AS dimension, o.code AS value"
+FROM datapoint dp
+JOIN disagg_set_option s ON s.set_id = dp.disagg_set_id
+JOIN dim_option o ON o.id = s.option_id
+JOIN dim_category c ON c.id = s.category_id;
+
+CREATE VIEW v_effective_budget AS
+"SELECT DISTINCT ON (project_id, period_start, period_end) *"
+"FROM budget ORDER BY project_id, period_start, period_end, type DESC;"
+
+CREATE VIEW v_funding_summary AS
+"SELECT p.id AS project_id, p.code, p.title, p.default_currency AS ccy,"
+"       b.budget_total,"
+"       COALESCE(t.incoming_funds,0) AS incoming_funds,"
+"       COALESCE(t.committed,0)      AS committed,"
+"       COALESCE(t.disbursed,0)      AS disbursed,"
+"       COALESCE(t.spent,0)          AS spent,"
+"       ROUND(100*t.spent/NULLIF(b.budget_total,0),1)  AS burn_rate_pct,"
+"       ROUND(100*t.disbursed/NULLIF(t.committed,0),1) AS disbursement_rate_pct"
+FROM project p
+LEFT JOIN LATERAL (
+"  SELECT SUM(fx_convert(eb.value, eb.currency, p.default_currency, eb.value_date)) AS budget_total"
+  FROM v_effective_budget eb WHERE eb.project_id = p.id) b ON true
+LEFT JOIN LATERAL (
+"  SELECT SUM(fx_convert(t.value,t.currency,p.default_currency,t.value_date)) FILTER (WHERE t.type=1) AS incoming_funds,"
+"         SUM(fx_convert(t.value,t.currency,p.default_currency,t.value_date)) FILTER (WHERE t.type=2) AS committed,"
+"         SUM(fx_convert(t.value,t.currency,p.default_currency,t.value_date)) FILTER (WHERE t.type=3) AS disbursed,"
+"         SUM(fx_convert(t.value,t.currency,p.default_currency,t.value_date)) FILTER (WHERE t.type=4) AS spent"
+  FROM transaction t WHERE t.project_id = p.id) t ON true;
+
+CREATE VIEW v_donor_financial_report AS
+"SELECT *, actual - planned AS variance,"
+"       ROUND(100*actual/NULLIF(planned,0),1) AS utilization_pct"
+FROM (
+"  SELECT b.project_id, b.id AS budget_id, b.period_start, b.period_end,"
+"         bl.ref AS line_ref, bl.name AS line_name, p.default_currency AS ccy,"
+"         fx_convert(bla.value, b.currency, p.default_currency, b.value_date) AS planned,"
+         x.actual
+  FROM budget b
+  JOIN budget_line_amount bla ON bla.budget_id = b.id
+  JOIN budget_line bl ON bl.id = bla.line_id
+  JOIN project p ON p.id = b.project_id
+  CROSS JOIN LATERAL (
+"    SELECT COALESCE(SUM(fx_convert(t.value,t.currency,p.default_currency,t.value_date)),0) AS actual"
+    FROM transaction t
+    WHERE t.project_id = b.project_id AND t.type = 4 AND t.budget_line_id = bl.id
+      AND t.txn_date BETWEEN b.period_start AND b.period_end) x
+) r;
+
+CREATE VIEW v_evaluation_followup AS
+"SELECT e.id AS evaluation_id, e.code, e.title,"
+"       r.id AS recommendation_id, r.seq, r.statement, mr.status AS response_status,"
+"       COUNT(a.id) AS actions,"
+"       COUNT(a.id) FILTER (WHERE a.status = 'completed') AS completed,"
+"       COUNT(a.id) FILTER (WHERE a.status <> 'completed' AND a.due_date < CURRENT_DATE) AS overdue,"
+"       ROUND(100.0*COUNT(a.id) FILTER (WHERE a.status='completed')/NULLIF(COUNT(a.id),0),1) AS completion_pct"
+FROM evaluation e
+JOIN recommendation r ON r.evaluation_id = e.id
+LEFT JOIN management_response mr ON mr.recommendation_id = r.id
+LEFT JOIN action a ON a.recommendation_id = r.id
+"GROUP BY e.id, e.code, e.title, r.id, r.seq, r.statement, mr.status;"
+
+CREATE VIEW v_indicator_variance AS
+WITH targets AS (
+"    SELECT indicator_id, period_id, disagg_set_id, location_id, SUM(value_num) AS target_value"
+    FROM datapoint WHERE kind = 'target' AND value_num IS NOT NULL
+"    GROUP BY indicator_id, period_id, disagg_set_id, location_id"
+"),"
+actuals AS (
+"    SELECT indicator_id, period_id, disagg_set_id, location_id, SUM(value_num) AS actual_value"
+    FROM datapoint WHERE kind = 'actual' AND value_num IS NOT NULL
+"    GROUP BY indicator_id, period_id, disagg_set_id, location_id"
+)
+SELECT
+"    i.id AS indicator_id, i.code AS indicator_code, i.title AS indicator_name,"
+"    COALESCE(t.period_id, a.period_id) AS period_id,"
+"    p.start_date, p.end_date,"
+"    t.target_value, a.actual_value,"
+"    COALESCE(a.actual_value, 0) - COALESCE(t.target_value, 0) AS absolute_variance,"
+"    ROUND(100.0 * COALESCE(a.actual_value, 0) / NULLIF(t.target_value, 0), 1) AS pct_achieved,"
+    CASE
+        WHEN t.target_value IS NULL THEN 'no_target'
+        WHEN a.actual_value IS NULL THEN 'no_actual'
+        WHEN a.actual_value >= t.target_value THEN 'achieved'
+        WHEN a.actual_value >= t.target_value * 0.75 THEN 'on_track'
+        ELSE 'off_track'
+    END AS status
+FROM targets t
+FULL OUTER JOIN actuals a
+  ON t.indicator_id = a.indicator_id AND t.period_id = a.period_id
+  AND t.disagg_set_id IS NOT DISTINCT FROM a.disagg_set_id
+  AND t.location_id IS NOT DISTINCT FROM a.location_id
+"JOIN period p ON p.id = COALESCE(t.period_id, a.period_id)"
+"JOIN indicator i ON i.id = COALESCE(t.indicator_id, a.indicator_id);"
+
+CREATE VIEW v_schedule_variance AS
+SELECT
+"    id AS project_id, code, title,"
+"    actual_start - planned_start AS start_delay_days,"
+"    actual_end - planned_end AS end_delay_days,"
+    CASE
+        WHEN actual_end > planned_end THEN 'delayed'
+        WHEN actual_end < planned_end THEN 'ahead'
+        WHEN actual_end = planned_end THEN 'on_time'
+        ELSE 'pending'
+    END AS schedule_status
+FROM project
+WHERE planned_end IS NOT NULL;
+
+CREATE VIEW v_deliverable_variance AS
+SELECT
+"    e.id AS evaluation_id, e.code AS eval_code,"
+"    d.name AS deliverable_name,"
+"    d.due_date, d.submitted_date, d.accepted_date,"
+"    d.submitted_date - d.due_date AS submission_delay_days,"
+    d.accepted_date - d.submitted_date AS review_turnaround_days
+FROM evaluation_deliverable d
+JOIN evaluation e ON e.id = d.evaluation_id
+WHERE d.due_date IS NOT NULL;
+
+-- ============================ SEEDS ============================
+"INSERT INTO dim_category (name, sdmx_concept, label) VALUES"
+"  ('sex','SEX','Sex'), ('age','AGE','Age group'), ('disability',NULL,'Disability');"
+"INSERT INTO dim_option (category_id, code, label, sort_order)"
+"SELECT c.id, v.code, v.label, v.ord FROM dim_category c"
+"JOIN (VALUES ('sex','female','Female',1), ('sex','male','Male',2),"
+"             ('age','y15t24','15–24',1), ('age','y25t49','25–49',2),"
+"             ('disability','with_disability','With disability',1),"
+"             ('disability','without_disability','Without disability',2))"
+"     AS v(cat, code, label, ord) ON c.name = v.cat;"
+
+INSERT INTO indicator_template
+"  (project_type, code, title, measure, unit, numerator_def, denominator_def, frequency, result_type, sdg_target)"
+VALUES
+"  ('capacity_building'::project_type,'PPL_TRAINED','People trained',1,'people','Participants completing training',NULL,'Q',1,'4.4'),"
+"  ('capacity_building','ORG_CAPACITY_SCORE','Partner organisational capacity score',4,'score 1-4',NULL,NULL,'S',2,'16.6'),"
+"  ('service_delivery','BENEFICIARIES_REACHED','Direct beneficiaries reached',1,'people','Unique individuals receiving the service',NULL,'Q',1,'1.4'),"
+"  ('service_delivery','SATISFACTION_PCT','Clients satisfied with service',2,'%','Respondents rating satisfied','Survey respondents','S',2,'16.6'),"
+"  ('infrastructure','FACILITIES_BUILT','Facilities constructed or rehabilitated',1,'facilities',NULL,NULL,'Q',1,'11.1'),"
+"  ('infrastructure','PEOPLE_WITH_ACCESS','People with improved access to service',1,'people',NULL,NULL,'A',2,'6.1'),"
+"  ('policy_advocacy','POLICIES_ADOPTED','Policies/laws adopted or reformed',1,'policies',NULL,NULL,'A',2,'16.6'),"
+"  ('policy_advocacy','ADVOCACY_MILESTONES','Advocacy progress narrative',5,NULL,NULL,NULL,'S',2,'16.7'),"
+"  ('research','STUDIES_COMPLETED','Studies completed',1,'studies',NULL,NULL,'A',1,NULL),"
+"  ('research','FINDINGS_UPTAKE','Evidence of findings used in policy/practice',5,NULL,NULL,NULL,'A',2,NULL),"
+"  ('humanitarian_response','PEOPLE_ASSISTED','People receiving assistance',1,'people','Unique individuals assisted in period',NULL,'M',1,NULL),"
+"  ('humanitarian_response','TIMELY_ASSISTANCE_PCT','Assistance delivered within agreed timeframe',2,'%','Deliveries within timeframe','Total deliveries','M',2,NULL),"
+"  ('grant_making','GRANTS_AWARDED','Grants awarded',1,'grants',NULL,NULL,'Q',1,NULL),"
+"  ('grant_making','GRANTEES_ON_TIME_PCT','Grantees reporting on time',2,'%','Reports received by deadline','Reports due','Q',2,NULL),"
+"  ('behaviour_change','CAMPAIGN_REACH','People reached by campaign',1,'people',NULL,NULL,'Q',1,NULL),"
+"  ('behaviour_change','PRACTICE_ADOPTION_PCT','Target population adopting promoted practice',2,'%','Respondents adopting practice','Survey respondents','A',2,NULL);"
+
+"INSERT INTO indicator_template_dimension (template_id, category_id, required)"
+"SELECT t.id, c.id, v.req"
+FROM (VALUES
+"  ('capacity_building','PPL_TRAINED','sex',true),"
+"  ('capacity_building','PPL_TRAINED','age',true),"
+"  ('service_delivery','BENEFICIARIES_REACHED','sex',true),"
+"  ('service_delivery','BENEFICIARIES_REACHED','age',false),"
+"  ('service_delivery','BENEFICIARIES_REACHED','disability',false),"
+"  ('service_delivery','SATISFACTION_PCT','sex',false),"
+"  ('infrastructure','PEOPLE_WITH_ACCESS','sex',false),"
+"  ('humanitarian_response','PEOPLE_ASSISTED','sex',true),"
+"  ('humanitarian_response','PEOPLE_ASSISTED','age',true),"
+"  ('humanitarian_response','PEOPLE_ASSISTED','disability',false),"
+"  ('behaviour_change','CAMPAIGN_REACH','sex',false),"
+"  ('behaviour_change','PRACTICE_ADOPTION_PCT','sex',false)"
+") AS v(pt, code, dim, req)"
+JOIN indicator_template t ON t.project_type::text = v.pt AND t.code = v.code
+JOIN dim_category c ON c.name = v.dim;
+
+COMMIT;

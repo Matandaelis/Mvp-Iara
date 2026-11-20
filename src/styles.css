@@ -1,0 +1,106 @@
+@import url('https://fonts.googleapis.com/icon?family=Material+Icons');
+@import "tailwindcss";
+
+/* 3-Tier Design Token System: Primitive -> Semantic -> Component */
+:root {
+  /* Tier 1: Primitive Tokens */
+  --slate-50: #f8fafc;
+  --slate-100: #f1f5f9;
+  --slate-200: #e2e8f0;
+  --slate-300: #cbd5e1;
+  --slate-500: #64748b;
+  --slate-600: #475569;
+  --slate-700: #334155;
+  --slate-900: #0f172a;
+  --teal-50: #f0fdfa;
+  --teal-600: #0d9488;
+  --teal-700: #0f766e;
+  --teal-800: #115e59;
+  --emerald-600: #16a34a;
+  --amber-600: #d97706;
+  --red-600: #dc2626;
+  --white: #ffffff;
+
+  /* Tier 2: Semantic Tokens */
+  --color-bg-canvas: var(--slate-50);
+  --color-bg-surface: var(--white);
+  --color-bg-subtle: var(--slate-100);
+  --color-border-hairline: var(--slate-200);
+  --color-border-strong: var(--slate-300);
+  --color-ink-primary: var(--slate-900);
+  --color-ink-secondary: var(--slate-600);
+  --color-ink-muted: var(--slate-500);
+  --color-bg-action: var(--teal-700);
+  --color-bg-action-hover: var(--teal-800);
+  --color-status-nominal: var(--emerald-600);
+  --color-status-warning: var(--amber-600);
+  --color-status-alert: var(--red-600);
+
+  /* Tier 3: Component & Typography Tokens */
+  --font-display: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  --font-body: 'Public Sans', system-ui, -apple-system, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+  --surface-radius: 0.75rem;
+  --control-radius: 0.5rem;
+  --motion-fast: 150ms;
+  --motion-ease: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html,
+body {
+  font-family: var(--font-body);
+  background-color: var(--color-bg-canvas);
+  color: var(--color-ink-primary);
+}
+
+h1,
+h2,
+h3,
+h4,
+.font-display {
+  font-family: var(--font-display);
+  text-wrap: balance;
+}
+
+.font-mono,
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-mono {
+  font-family: var(--font-mono);
+}
+
+/* Focus-visible accessibility */
+:focus-visible {
+  outline: 2px solid var(--color-bg-action);
+  outline-offset: 2px;
+}
+
+/* Respect reduced motion */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
+
+/* Print optimization for stakeholder reports */
+@media print {
+  aside,
+  header,
+  .no-print {
+    display: none !important;
+  }
+  main {
+    padding: 0 !important;
+    margin: 0 !important;
+  }
+  body {
+    background: #ffffff !important;
+  }
+}
