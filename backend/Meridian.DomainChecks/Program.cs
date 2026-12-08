@@ -145,7 +145,34 @@ try
 }
 catch (InvalidOperationException) { }
 
-Console.WriteLine("All domain, finance, identity and connection configuration checks passed.");
+var csv = TabularInput.Parse("name,value,note\r\n\"Smith, A.\",42,\"first\nsecond\"\r\n\"A \"\"quote\"\"\",,ok");
+Expect(csv.Headers.SequenceEqual(["name", "value", "note"]) && csv.Rows.Count == 2, "CSV headers and rows must be preserved.");
+Expect(csv.Rows[0]["name"] == "Smith, A." && csv.Rows[0]["note"] == "first\nsecond" && csv.Rows[1]["name"] == "A \"quote\"", "Quoted CSV fields must preserve commas, line breaks, and escaped quotes.");
+var json = TabularInput.Parse("[{\"a\":1,\"b\":true},{\"a\":null,\"c\":\"text\"}]");
+Expect(json.Headers.SequenceEqual(["a", "b", "c"]) && json.Rows[0]["c"] == "" && json.Rows[1]["a"] == "" && json.Rows[0]["b"] == "true", "JSON columns must be combined and missing or null values normalized.");
+Expect(TabularInput.Parse("{\"value\":0}").Rows[0]["value"] == "0", "A single JSON object must be accepted.");
+Expect(TabularInput.Parse("").Rows.Count == 0, "Empty imports must not create rows.");
+foreach (var invalid in new[] { "a,a\n1,2", "a,b\n1", "a\n\"unterminated", "a\n\"quoted\"suffix", "[{\"a\":1,\"a\":2}]", "[{\"a\":{}}]", "[1]", "[{broken]", "a\n" + new string('x', TabularInput.MaxCellLength + 1), new string('x', TabularInput.MaxPayloadBytes + 1) })
+{
+    try
+    {
+        TabularInput.Parse(invalid);
+        throw new InvalidOperationException("Invalid import must be rejected.");
+    }
+    catch (FormatException) { }
+}
+
+var dimensions = new[] { new IndicatorDimension(1, "sex", true), new IndicatorDimension(2, "age", true) };
+var dimensionOptions = new[] { new DimensionOption(20, 1, "female"), new DimensionOption(10, 2, "y15t24"), new DimensionOption(30, 1, "male") };
+var normalized = DimensionNormalization.Normalize(new Dictionary<string, string> { ["sex"] = " Mujer ", ["age"] = "15-24 yrs" }, dimensions, dimensionOptions);
+Expect(normalized.Errors.Count == 0 && normalized.CanonicalKey == "10,20", "Synonyms must resolve against the indicator's options in canonical order.");
+Expect(Has(DimensionNormalization.Normalize(new Dictionary<string, string> { ["sex"] = "female" }, dimensions, dimensionOptions).Errors, "DIMENSION_REQUIRED"), "Missing required dimensions must fail.");
+Expect(Has(DimensionNormalization.Normalize(new Dictionary<string, string> { ["sex"] = "unknown", ["age"] = "youth" }, dimensions, dimensionOptions).Errors, "DIMENSION_UNKNOWN_VALUE"), "Unknown dimension values must fail.");
+Expect(Has(DimensionNormalization.Normalize(new Dictionary<string, string> { ["sex"] = "female", ["age"] = "youth", ["disability"] = "yes" }, dimensions, dimensionOptions).Errors, "DIMENSION_UNDECLARED"), "Undeclared dimensions must fail.");
+Expect(Has(DimensionNormalization.Normalize(new Dictionary<string, string> { ["sex"] = "female", ["age"] = "youth" }, dimensions, dimensionOptions.Where(option => option.Code != "female").ToArray()).Errors, "DIMENSION_OPTION_UNAVAILABLE"), "Missing canonical options must fail instead of choosing a fallback.");
+Expect(Has(DimensionNormalization.Normalize(new Dictionary<string, string> { ["sex"] = "female", ["age"] = "youth" }, dimensions, dimensionOptions.Concat([new DimensionOption(40, 1, "female")]).ToArray()).Errors, "DIMENSION_OPTION_UNAVAILABLE"), "Ambiguous canonical options must fail.");
+
+Console.WriteLine("All domain, finance, identity, import and connection configuration checks passed.");
 
 sealed class FakeAuthHandler : HttpMessageHandler
 {
