@@ -29,4 +29,19 @@ Expect(Has(ValidationRules.ValidatePeriod(1, Date("2026-03-31"), Date("2026-04-3
 Expect(ValidationRules.ValidatePeriod(1, Date("2026-04-01"), Date("2026-06-30"), "A", Date("2026-01-01"), Date("2026-12-31"), periods).Count == 0, "Non-overlapping period should pass.");
 Expect(Has(ValidationRules.ValidatePeriod(1, Date("2027-01-01"), Date("2027-02-01"), "A", Date("2026-01-01"), Date("2026-12-31"), periods), "PERIOD_OUTSIDE_ACTIVITY"), "Periods outside the activity must be rejected.");
 
-Console.WriteLine("All domain validation checks passed.");
+Expect(Has(ValidationRules.ValidateDqaTransition("viewer", "approved", true, false), "DQA_FORBIDDEN_ROLE"), "Unauthorized roles must not transition DQA status.");
+Expect(Has(ValidationRules.ValidateDqaTransition("admin", "approved", false, false), "DQA_EVIDENCE_REQUIRED"), "Approval requires evidence.");
+Expect(ValidationRules.ValidateDqaTransition("project_manager", "approved", true, false).Count == 0, "Authorized approval with evidence should pass.");
+Expect(Has(ValidationRules.ValidateDqaTransition("admin", "unknown", true, false), "DQA_INVALID_STATUS"), "Unknown statuses must be rejected.");
+
+var parsed = new Npgsql.NpgsqlConnectionStringBuilder(Meridian.Api.DatabaseConnection.BuildConnectionString("postgresql://user:p%40ss@localhost:5433/mydb?sslmode=require&channel_binding=require"));
+Expect(parsed.Host == "localhost" && parsed.Port == 5433 && parsed.Username == "user" && parsed.Password == "p@ss" && parsed.Database == "mydb", "PostgreSQL URLs must parse correctly.");
+Expect(parsed.SslMode == Npgsql.SslMode.VerifyFull && parsed.ChannelBinding == Npgsql.ChannelBinding.Require, "The connection must verify TLS and honor required channel binding.");
+try
+{
+    Meridian.Api.DatabaseConnection.BuildConnectionString("postgresql://user:password@localhost/mydb?sslmode=disable");
+    throw new InvalidOperationException("Insecure TLS must be rejected.");
+}
+catch (ArgumentException) { }
+
+Console.WriteLine("All domain and connection configuration checks passed.");

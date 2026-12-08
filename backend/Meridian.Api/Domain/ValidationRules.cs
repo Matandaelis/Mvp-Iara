@@ -91,6 +91,18 @@ public static class ValidationRules
         return errors;
     }
 
+    public static IReadOnlyList<ValidationError> ValidateDqaTransition(
+        string role, string targetStatus, bool hasExistingEvidence, bool hasNewVerifiedEvidence)
+    {
+        if (role is not ("admin" or "project_manager"))
+            return [new("DQA_FORBIDDEN_ROLE", "role", $"Only Admin or Project Manager can transition DQA status (active role: {role}).")];
+        if (targetStatus is not ("draft" or "submitted" or "verified" or "approved" or "rejected"))
+            return [new("DQA_INVALID_STATUS", "status", "Invalid DQA status.")];
+        if (targetStatus == "approved" && !hasExistingEvidence && !hasNewVerifiedEvidence)
+            return [new("DQA_EVIDENCE_REQUIRED", "evidence_document_ids", "DQA approval requires at least one verified evidence document link attached to this datapoint.")];
+        return [];
+    }
+
     private static string Iso(DateOnly date) => date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
     private static string Format(decimal value) => value.ToString("0.##", CultureInfo.InvariantCulture);
 }
