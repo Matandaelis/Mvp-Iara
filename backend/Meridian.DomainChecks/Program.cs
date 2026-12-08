@@ -44,4 +44,27 @@ try
 }
 catch (ArgumentException) { }
 
+var indicator = new DatapointIndicator(10, "IND-10", 1);
+var year = new DatapointPeriod(20, 10, Date("2026-01-01"), Date("2026-12-31"));
+var sets = new[] { new DisaggregationSet(1, []), new DisaggregationSet(2, [1]), new DisaggregationSet(3, [2]) };
+var total = new DatapointValue(10, 20, "actual", 1, null, 10, null);
+var female = total with { DisaggregationSetId = 2, NumericValue = 6 };
+var male = total with { DisaggregationSetId = 3, NumericValue = 4 };
+var rules = new[] { new IndicatorValueRule(10, "minimum five", "error", 5, null) };
+
+Expect(DatapointValidation.Validate(total, indicator, year, sets, [], [female, male]).Count == 0, "Matching disaggregation totals should pass.");
+Expect(Has(DatapointValidation.Validate(total with { NumericValue = 9 }, indicator, year, sets, [], [female, male]), "DISAGG_TOTAL_MISMATCH"), "Inconsistent disaggregation totals must fail.");
+Expect(Has(DatapointValidation.Validate(male with { NumericValue = 5 }, indicator, year, sets, [], [total, female, male]), "DISAGG_EXCEEDS_TOTAL"), "Disaggregated values cannot exceed the total.");
+Expect(DatapointValidation.Validate(male, indicator, year, sets, [], [total, female, male]).Count == 0, "An updated value must not be counted twice.");
+Expect(Has(DatapointValidation.Validate(total with { NumericValue = 4 }, indicator, year, sets, rules, []), "VALIDATION_RULE_BREACH"), "Indicator bounds must be enforced.");
+Expect(Has(DatapointValidation.Validate(total with { NumericValue = -1 }, indicator, year, sets, [], []), "NUMERIC_NON_NEGATIVE"), "Negative values must fail.");
+Expect(Has(DatapointValidation.Validate(total with { NumericValue = 101 }, indicator with { Measure = 2 }, year, sets, [], []), "PCT_OUT_OF_RANGE"), "Percentages above 100 must fail.");
+Expect(Has(DatapointValidation.Validate(total with { TextValue = "   " }, indicator with { Measure = 5 }, year, sets, [], []), "QUALITATIVE_TEXT_REQUIRED"), "Qualitative values require narrative text.");
+Expect(Has(DatapointValidation.Validate(total with { Kind = "baseline" }, indicator, year with { End = Date("2026-06-30") }, sets, [], []), "BASELINE_CALENDAR_YEAR"), "Baselines require a calendar year.");
+Expect(Has(DatapointValidation.Validate(total, indicator, year with { IndicatorId = 11 }, sets, [], []), "PERIOD_INDICATOR_MISMATCH"), "A period from another indicator must fail.");
+Expect(Has(DatapointValidation.Validate(total with { DisaggregationSetId = 99 }, indicator, year, sets, [], []), "DISAGG_SET_NOT_FOUND"), "Unknown disaggregation sets must fail.");
+Expect(Has(DatapointValidation.Validate(total with { Kind = "other" }, indicator, year, sets, [], []), "INVALID_DATAPOINT_KIND"), "Invalid kinds must fail.");
+Expect(Has(DatapointValidation.Validate(total, null, year, sets, [], []), "FK_MISSING"), "A missing indicator must fail.");
+Expect(DatapointValidation.Validate(total, indicator, year, sets, [], [female, male with { LocationId = 2 }]).Any(error => error.Code == "DISAGG_TOTAL_MISMATCH"), "Values in other locations must not be included in the sum.");
+
 Console.WriteLine("All domain and connection configuration checks passed.");
