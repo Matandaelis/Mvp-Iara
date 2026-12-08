@@ -105,7 +105,47 @@ authHandler.Body = session;
 accounts.Unavailable = true;
 Expect((await verifier.VerifyAsync("signed-cookie", default)).Status == Meridian.Api.SessionStatus.Unavailable, "Account lookup errors must fail closed.");
 
-Console.WriteLine("All domain, identity and connection configuration checks passed.");
+var rates = new[]
+{
+    new ExchangeRate("EUR", "USD", Date("2026-01-01"), 2m),
+    new ExchangeRate("EUR", "USD", Date("2026-03-01"), 3m),
+    new ExchangeRate("USD", "GBP", Date("2026-01-01"), 0.5m),
+    new ExchangeRate("USD", "GBP", Date("2026-03-01"), 0.25m)
+};
+Expect(FinanceCalculations.ConvertCurrency(10, "EUR", "EUR", Date("2026-02-01"), []) == 10, "Same-currency conversion must not require an exchange rate.");
+Expect(FinanceCalculations.ConvertCurrency(10, "EUR", "USD", Date("2026-02-01"), rates) == 20, "Conversion must use the latest rate not later than the value date.");
+Expect(FinanceCalculations.ConvertCurrency(10, "EUR", "GBP", Date("2026-02-01"), rates) == 10, "Cross rates must use only rates valid on the value date.");
+try
+{
+    FinanceCalculations.ConvertCurrency(10, "JPY", "USD", Date("2026-02-01"), rates);
+    throw new Exception("Missing exchange rates must not silently use a 1:1 rate.");
+}
+catch (InvalidOperationException) { }
+var budgets = new[]
+{
+    new ProjectBudget(1, 1, Date("2026-01-01"), Date("2026-12-31"), "USD", Date("2026-02-01"), 100),
+    new ProjectBudget(1, 2, Date("2026-01-01"), Date("2026-12-31"), "EUR", Date("2026-02-01"), 100),
+    new ProjectBudget(2, 2, Date("2026-01-01"), Date("2026-12-31"), "USD", Date("2026-02-01"), 999)
+};
+var transactions = new[]
+{
+    new ProjectTransaction(1, 1, "USD", Date("2026-02-01"), 300),
+    new ProjectTransaction(1, 2, "USD", Date("2026-02-01"), 100),
+    new ProjectTransaction(1, 3, "USD", Date("2026-02-01"), 25),
+    new ProjectTransaction(1, 4, "EUR", Date("2026-02-01"), 20),
+    new ProjectTransaction(2, 4, "USD", Date("2026-02-01"), 900)
+};
+var funding = FinanceCalculations.SummarizeFunding(1, "USD", budgets, transactions, rates);
+Expect(funding == new FundingTotals(200, 300, 100, 25, 40, 20, 25), "Funding totals must use revised budgets, dated FX and only the selected project.");
+Expect(FinanceCalculations.SummarizeFunding(3, "USD", budgets, transactions, rates) == new FundingTotals(0, 0, 0, 0, 0, 0, 0), "Empty project funding must not divide by zero.");
+try
+{
+    FinanceCalculations.SummarizeFunding(1, "USD", budgets.Concat([budgets[1]]), transactions, rates);
+    throw new Exception("Ambiguous effective budgets must not be selected arbitrarily.");
+}
+catch (InvalidOperationException) { }
+
+Console.WriteLine("All domain, finance, identity and connection configuration checks passed.");
 
 sealed class FakeAuthHandler : HttpMessageHandler
 {
