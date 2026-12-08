@@ -5,6 +5,8 @@
 !.env.example
 
 # Compiled output
+**/bin/
+**/obj/
 /dist
 /tmp
 /out-tsc
