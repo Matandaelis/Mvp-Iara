@@ -1,4 +1,5 @@
 using Meridian.Api.Domain;
+using Microsoft.Extensions.Configuration;
 
 static void Expect(bool condition, string message)
 {
@@ -67,4 +68,70 @@ Expect(Has(DatapointValidation.Validate(total with { Kind = "other" }, indicator
 Expect(Has(DatapointValidation.Validate(total, null, year, sets, [], []), "FK_MISSING"), "A missing indicator must fail.");
 Expect(DatapointValidation.Validate(total, indicator, year, sets, [], [female, male with { LocationId = 2 }]).Any(error => error.Code == "DISAGG_TOTAL_MISMATCH"), "Values in other locations must not be included in the sum.");
 
-Console.WriteLine("All domain and connection configuration checks passed.");
+var identityId = Guid.NewGuid();
+var otherId = Guid.NewGuid();
+var config = new Microsoft.Extensions.Configuration.ConfigurationBuilder()
+    .AddInMemoryCollection(new Dictionary<string, string?> { ["NEON_AUTH_BASE_URL"] = "https://auth.example.test/auth" }).Build();
+var authHandler = new FakeAuthHandler();
+var accounts = new FakeAccountStatus();
+var verifier = new Meridian.Api.NeonSessionVerifier(new HttpClient(authHandler), config, accounts);
+var session = $"{{\"user\":{{\"id\":\"{identityId}\"}},\"session\":{{\"userId\":\"{identityId}\",\"expiresAt\":\"{DateTimeOffset.UtcNow.AddHours(1):O}\",\"impersonatedBy\":null}}}}";
+authHandler.Body = session;
+Expect((await verifier.VerifyAsync(null, default)).Status == Meridian.Api.SessionStatus.Unauthenticated && authHandler.Calls == 0, "Missing credentials must never call the identity provider.");
+Expect((await verifier.VerifyAsync("signed-cookie", default)).UserId == identityId && accounts.LastUserId == identityId, "A valid provider session and active account must authenticate.");
+Expect(authHandler.LastCookie == "__Secure-neon-auth.session_token=signed-cookie" && authHandler.LastUri!.EndsWith("/get-session?disableCookieCache=true"), "Only the session cookie should be sent to the configured session endpoint.");
+accounts.Active = false;
+Expect((await verifier.VerifyAsync("signed-cookie", default)).Status == Meridian.Api.SessionStatus.Unauthenticated, "Inactive accounts must be denied.");
+accounts.Active = true;
+authHandler.Body = session.Replace(identityId.ToString(), otherId.ToString(), StringComparison.Ordinal).Replace($"\"userId\":\"{otherId}\"", $"\"userId\":\"{identityId}\"", StringComparison.Ordinal);
+Expect((await verifier.VerifyAsync("signed-cookie", default)).Status == Meridian.Api.SessionStatus.Unauthenticated, "Mismatched user and session identities must be denied.");
+authHandler.Body = session.Replace("\"impersonatedBy\":null", $"\"impersonatedBy\":\"{otherId}\"", StringComparison.Ordinal);
+Expect((await verifier.VerifyAsync("signed-cookie", default)).Status == Meridian.Api.SessionStatus.Unauthenticated, "Impersonated sessions must be denied.");
+authHandler.Body = $"{{\"user\":{{\"id\":\"{identityId}\"}},\"session\":{{\"userId\":\"{identityId}\",\"expiresAt\":\"{DateTimeOffset.UtcNow.AddHours(-1):O}\"}}}}";
+Expect((await verifier.VerifyAsync("signed-cookie", default)).Status == Meridian.Api.SessionStatus.Unauthenticated, "Expired sessions must be denied.");
+authHandler.Body = "null";
+Expect((await verifier.VerifyAsync("signed-cookie", default)).Status == Meridian.Api.SessionStatus.Unauthenticated, "Invalid provider sessions must be denied.");
+authHandler.Body = "{";
+Expect((await verifier.VerifyAsync("signed-cookie", default)).Status == Meridian.Api.SessionStatus.Unavailable, "Malformed provider responses must fail closed.");
+authHandler.Status = System.Net.HttpStatusCode.Unauthorized;
+Expect((await verifier.VerifyAsync("signed-cookie", default)).Status == Meridian.Api.SessionStatus.Unauthenticated, "Provider rejection must deny access.");
+authHandler.Status = System.Net.HttpStatusCode.ServiceUnavailable;
+Expect((await verifier.VerifyAsync("signed-cookie", default)).Status == Meridian.Api.SessionStatus.Unavailable, "Provider errors must fail closed.");
+Expect((await verifier.VerifyAsync("bad;cookie", default)).Status == Meridian.Api.SessionStatus.Unauthenticated, "Injected cookie separators must be denied.");
+var unconfigured = new Meridian.Api.NeonSessionVerifier(new HttpClient(authHandler), new ConfigurationBuilder().Build(), accounts);
+Expect((await unconfigured.VerifyAsync("signed-cookie", default)).Status == Meridian.Api.SessionStatus.Unavailable, "Missing provider configuration must fail closed.");
+authHandler.Status = System.Net.HttpStatusCode.OK;
+authHandler.Body = session;
+accounts.Unavailable = true;
+Expect((await verifier.VerifyAsync("signed-cookie", default)).Status == Meridian.Api.SessionStatus.Unavailable, "Account lookup errors must fail closed.");
+
+Console.WriteLine("All domain, identity and connection configuration checks passed.");
+
+sealed class FakeAuthHandler : HttpMessageHandler
+{
+    public string Body { get; set; } = "null";
+    public System.Net.HttpStatusCode Status { get; set; } = System.Net.HttpStatusCode.OK;
+    public int Calls { get; private set; }
+    public string? LastCookie { get; private set; }
+    public string? LastUri { get; private set; }
+    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    {
+        Calls++;
+        LastCookie = request.Headers.GetValues("Cookie").Single();
+        LastUri = request.RequestUri!.ToString();
+        return Task.FromResult(new HttpResponseMessage(Status) { Content = new StringContent(Body) });
+    }
+}
+
+sealed class FakeAccountStatus : Meridian.Api.IAccountStatusReader
+{
+    public bool Active { get; set; } = true;
+    public bool Unavailable { get; set; }
+    public Guid? LastUserId { get; private set; }
+    public Task<bool> IsActiveAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        if (Unavailable) throw new TimeoutException();
+        LastUserId = userId;
+        return Task.FromResult(Active);
+    }
+}

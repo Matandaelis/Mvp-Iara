@@ -9,7 +9,32 @@ builder.Services.AddSingleton<NpgsqlDataSource>(services =>
         throw new ArgumentException("DATABASE_URL is not configured.");
     return NpgsqlDataSource.Create(DatabaseConnection.BuildConnectionString(databaseUrl));
 });
+builder.Services.AddScoped<IAccountStatusReader, NeonAccountStatusReader>();
+builder.Services.AddHttpClient<NeonSessionVerifier>(client => client.Timeout = TimeSpan.FromSeconds(5))
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false, UseCookies = false });
 var app = builder.Build();
+
+app.MapGet("/api/identity", async (HttpContext context, IServiceProvider services, CancellationToken cancellationToken) =>
+{
+    context.Response.Headers.CacheControl = "no-store";
+    if (!context.Request.Cookies.TryGetValue(NeonSessionVerifier.CookieName, out var cookie))
+        return Results.Unauthorized();
+    try
+    {
+        var verifier = services.GetRequiredService<NeonSessionVerifier>();
+        var result = await verifier.VerifyAsync(cookie, cancellationToken);
+        return result.Status switch
+        {
+            SessionStatus.Authenticated => Results.Ok(new { userId = result.UserId }),
+            SessionStatus.Unauthenticated => Results.Unauthorized(),
+            _ => Results.StatusCode(StatusCodes.Status503ServiceUnavailable)
+        };
+    }
+    catch (Exception exception) when (exception is ArgumentException or InvalidOperationException)
+    {
+        return Results.StatusCode(StatusCodes.Status503ServiceUnavailable);
+    }
+});
 
 app.MapGet("/health", () => Results.Ok(new { status = "ok" }));
 app.MapGet("/health/ready", async (IServiceProvider services, CancellationToken cancellationToken) =>
